@@ -1,46 +1,30 @@
 #!/usr/bin/env python3
 """
 NoCookie Tube - tim kiem YouTube that, phat bang youtube-nocookie.com.
-Khong can API key. Chi can Python 3.8+.
+Khong can API key. Deploy as a Vercel Python Function.
 
-Chay:  python nocookie_tube.py     (hoac double-click start.bat tren Windows)
-Lan dau chay se tu cai yt-dlp. Trinh duyet tu mo, dong cua so console de tat.
+Local development:
+    pip install -r requirements.txt
+    uvicorn test:app --host 127.0.0.1 --port 8000
 """
-import json, subprocess, sys, threading, time, webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
 
-PORT = 8000          # neu ban -> tu dong thu cong tiep theo
+import threading
+import time
+
+import yt_dlp
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
+
 PAGE_SIZE = 24
-CACHE_TTL = 600      # giay
+CACHE_TTL = 600  # seconds
 
-
-def ensure_ytdlp(upgrade=False):
-    """Cai (hoac nang cap) yt-dlp bang pip."""
-    cmd = [sys.executable, "-m", "pip", "install", "-q"]
-    if upgrade:
-        cmd.append("-U")
-    cmd.append("yt-dlp")
-    try:
-        subprocess.check_call(cmd)
-    except subprocess.CalledProcessError:
-        # He thong Linux/macOS "externally managed"
-        subprocess.check_call(cmd + ["--user", "--break-system-packages"])
-
-
-try:
-    import yt_dlp
-except ImportError:
-    print("Dang cai yt-dlp (chi lan dau)...")
-    ensure_ytdlp()
-    import yt_dlp
+app = FastAPI()
 
 _cache = {}
 _lock = threading.Lock()
-_upgraded = False
 
 
-def _search(q, page):
+def _search(q: str, page: int):
     n = page * PAGE_SIZE
     opts = {
         "quiet": True,
@@ -48,8 +32,7 @@ def _search(q, page):
         "extract_flat": True,
         "skip_download": True,
         "socket_timeout": 15,
-
-        # Use system certificate store instead of certifi
+        # Use the system certificate store instead of certifi.
         "compat_opts": {"no-certifi"},
     }
 
@@ -68,82 +51,43 @@ def _search(q, page):
     return {"items": items, "hasMore": len(entries) >= n}
 
 
-def search(q, page):
-    """Tim kiem co cache; neu yt-dlp loi thi tu nang cap 1 lan roi thu lai."""
-    global _upgraded
+def search(q: str, page: int):
+    """Search YouTube with a small in-memory cache."""
     key = (q.lower(), page)
     now = time.time()
     with _lock:
         hit = _cache.get(key)
         if hit and now - hit[0] < CACHE_TTL:
             return hit[1]
-    try:
-        data = _search(q, page)
-    except Exception:
-        if _upgraded:
-            raise
-        _upgraded = True
-        print("Tim kiem loi, dang nang cap yt-dlp...")
-        ensure_ytdlp(upgrade=True)
-        import importlib
-        importlib.reload(yt_dlp)
-        data = _search(q, page)
+    data = _search(q, page)
     with _lock:
         _cache[key] = (now, data)
     return data
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def _send(self, code, body, ctype):
-        b = body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", ctype + "; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        self.end_headers()
-        self.wfile.write(b)
-
-    def do_GET(self):
-        u = urlparse(self.path)
-        if u.path == "/":
-            return self._send(200, HTML, "text/html")
-        if u.path == "/api/search":
-            qs = parse_qs(u.query)
-            q = (qs.get("q") or [""])[0].strip()
-            try:
-                page = max(1, min(10, int((qs.get("page") or ["1"])[0])))
-            except ValueError:
-                page = 1
-            if not q:
-                return self._send(400, json.dumps({"error": "Thieu tu khoa"}), "application/json")
-            try:
-                return self._send(200, json.dumps(search(q, page)), "application/json")
-            except Exception as e:
-                return self._send(500, json.dumps({"error": str(e)[:300]}), "application/json")
-        self._send(404, "Not found", "text/plain")
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTML
 
 
-def main():
-    port = PORT
-    while True:
-        try:
-            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-            break
-        except OSError:
-            port += 1
-            if port > PORT + 50:
-                sys.exit("Khong tim duoc cong trong.")
-    url = f"http://localhost:{port}/"
-    print(f"NoCookie Tube dang chay tai {url}")
-    print("Dong cua so nay (hoac Ctrl+C) de tat.")
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+@app.get("/api/search")
+def api_search(q: str = "", page: int = 1):
+    q = q.strip()
+    page = max(1, min(10, page))
+
+    if not q:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Thieu tu khoa"},
+        )
+
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        return search(q, page)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(exc)[:300]},
+        )
 
 
 HTML = r"""<!DOCTYPE html>
@@ -320,6 +264,3 @@ showHome();
 </body>
 </html>
 """
-
-if __name__ == "__main__":
-    main()

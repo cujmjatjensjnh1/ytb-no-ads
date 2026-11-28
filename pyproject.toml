@@ -1,2 +1,2 @@
 [tool.vercel]
-entrypoint = "test:Handler"
+entrypoint = "test:app"
